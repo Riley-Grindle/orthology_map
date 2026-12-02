@@ -32,20 +32,25 @@ process ORTHOLOGER {
 
     # ORTHOLOGER derives its internal species labels from the part of each
     # input filename before the first '.', and only allows [a-z0-9_]
-    # (case-insensitive). Sanitize filenames here so labels like
-    # "\${params.project_id}" (which may contain '-' or '.') don't trip its
-    # "bad characters" check, without changing the actual pipeline parameter.
+    # (case-insensitive). Sanitizing just that leading segment isn't
+    # enough -- confirmed via a real run where the query file's extension
+    # ("\${params.project_id}.final.transdecoder.pep.fasta" with
+    # project_id "ze-mu.08-27-26", so the un-sanitized part after the
+    # first dot was "08-27-26.final.transdecoder.pep.fasta") still
+    # contained '-' and extra dots. ORTHOLOGER's own import/remap step
+    # silently mishandled every single sequence from that file as a
+    # result: 25298/25298 zebrafish entries came out of
+    # odbproj.og_map tagged "###UNMAPPED", while the mouse reference
+    # file (a clean "10090.formatted.fasta", no stray characters
+    # anywhere) remapped perfectly (0 unmapped). So sanitize the WHOLE
+    # filename here, not just the pre-first-dot label, keeping dots as
+    # the only non-alnum/underscore character allowed through (so the
+    # first-dot-derived species label is unaffected).
     mkdir -p /odbdata
     for f in $odbdata/*; do
         fname=\$(basename "\$f")
-        base="\${fname%%.*}"
-        ext="\${fname#*.}"
-        safe_base=\$(printf '%s' "\$base" | tr -c 'A-Za-z0-9_' '_')
-        if [ "\$ext" = "\$fname" ]; then
-            cp -r "\$f" "/odbdata/\${safe_base}"
-        else
-            cp -r "\$f" "/odbdata/\${safe_base}.\${ext}"
-        fi
+        safe_fname=\$(printf '%s' "\$fname" | tr -c 'A-Za-z0-9_.' '_')
+        cp -r "\$f" "/odbdata/\${safe_fname}"
     done
     cd /odbwork
     setup_odb.sh
