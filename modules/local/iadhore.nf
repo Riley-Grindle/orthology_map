@@ -3,9 +3,13 @@
 // Runs once per reference in the samplesheet via channel broadcasting.
 //
 // Inputs:
-//   query_genelists — directory of per-scaffold .lst files (transcript_id+/-)
-//   ref_genelists   — same, for the reference species
-//   blast           — 3-column DIAMOND blast table (qseqid sseqid evalue)
+//   query_genelists    — directory of per-scaffold .lst files (transcript_id+/-)
+//   ref_genelists      — same, for the reference species
+//   blast              — 3-column DIAMOND blast table (qseqid sseqid evalue)
+//   treegrafter_pairs  — optional supplementary gene pairs (params.synteny_treegrafter_pairs;
+//                        assets/NO_FILE placeholder, itself empty, when the feature is off),
+//                        already in blast_table.stripped.tsv's 2-column id format -- appended
+//                        onto it as-is, additive to (never replacing) the DIAMOND-derived pairs.
 //
 // Output synteny_std.tsv columns: QUERY_ID  REF_ID  SCORE
 //   where QUERY_ID/REF_ID are transcript_ids matching TransDecoder final.pep headers.
@@ -21,7 +25,7 @@ process IADHORE {
 
     input:
     tuple val(query_meta), path(query_genelists)
-    tuple val(ref_meta),   path(ref_genelists), path(blast)
+    tuple val(ref_meta),   path(ref_genelists), path(blast), path(treegrafter_pairs)
 
     output:
     tuple val(ref_meta), path("*.synteny_std.tsv"), emit: synteny
@@ -53,6 +57,12 @@ process IADHORE {
     # Strip that too so both sides actually match.
     # ------------------------------------------------------------------
     cut -f1,2 ${blast} | sed -E 's/\\.p[0-9]+\t/\t/; s/\\.p[0-9]+\$//' > blast_table.stripped.tsv
+
+    # Additive TreeGrafter+PANTHER12 pairs (params.synteny_treegrafter_pairs):
+    # already in final "gene~~transcript<TAB>gene~~transcript" form, no ORF
+    # suffix to strip -- append as-is. A no-op when the feature is off
+    # (treegrafter_pairs is then the empty assets/NO_FILE placeholder).
+    cat ${treegrafter_pairs} >> blast_table.stripped.tsv
 
     # ------------------------------------------------------------------
     # Build i-ADHoRe settings file

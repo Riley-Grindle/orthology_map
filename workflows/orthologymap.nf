@@ -49,6 +49,7 @@ include { GTF_TO_GENELISTS as GTF_TO_GENELISTS_QUERY } from "../modules/local/gt
 include { GTF_TO_GENELISTS as GTF_TO_GENELISTS_REF   } from "../modules/local/gtf_to_genelists.nf"
 include { DIAMOND_BLASTP } from "../modules/local/diamond_blastp.nf"
 include { IADHORE } from "../modules/local/iadhore.nf"
+include { TREEGRAFTER_SYNTENY_PAIRS } from "../modules/local/treegrafter_synteny_pairs.nf"
 include { MULTIPLICON_TO_GENES } from "../modules/local/multiplicon_to_genes.nf"
 include { SYNTENY_POST } from "../modules/local/synteny_post.nf"
 include { FOLDSEEK_DOWNLOAD_PROSTT5 } from "../modules/local/foldseek_download_prostt5.nf"
@@ -236,13 +237,45 @@ workflow ORTHOLOGYMAP {
         REF_TRANSDECODER.out.peptide_fasta.map { meta, pep, gtf -> [ meta, gtf ] }
     )
 
+    // GTF_TO_GENELISTS_REF.out.genelists gets two independent consumers below
+    // (the blast-table join, and -- when synteny_treegrafter_pairs is on --
+    // the treegrafter-pairs join), the same multi-consumer-of-a-process-
+    // output hazard as ch_query_pep/ch_ref_pep above; same fix, checkpoint
+    // it once so neither consumer reads the raw upstream queue channel.
+    ch_ref_genelists = GTF_TO_GENELISTS_REF.out.genelists.collect(flat: false).flatMap { it }
+
     // DIAMOND all-vs-all blast table: query proteins vs each reference (one job per ref)
     DIAMOND_BLASTP(ch_query_pep.first(), ch_ref_pep)
 
-    // Join reference genelists with their blast table (both keyed by ref_meta)
-    ch_ref_iadhore = GTF_TO_GENELISTS_REF.out.genelists
+    // Additive TreeGrafter+PANTHER12 synteny pairs -- gated purely via
+    // ext.when = { params.run_synteny && params.synteny_treegrafter_pairs }
+    // (conf/modules.config), same unconditional-Groovy-call convention as
+    // every other process in this block, not a Groovy `if` wrapper (see the
+    // multi-consumer-deadlock note above this block: wrapping a SECOND
+    // consumer of ch_ref_genelists in its own top-level `if` is exactly the
+    // pattern that caused it).
+    ch_ref_prefix = ch_refs
+        .map { meta, gtf, fasta -> [meta, (panther_prefix_map[meta.id.toString()]?.prefix ?: '')] }
+    TREEGRAFTER_SYNTENY_PAIRS(
+        ch_tree.first(),
+        PREP_INPUT.out.tree.first(),
+        ch_ref_genelists.join(ch_ref_prefix)
+    )
+    // When the feature is off (the default), TREEGRAFTER_SYNTENY_PAIRS never
+    // executes for any reference, so its output channel is empty --
+    // join(remainder: true) still emits every reference from the left side
+    // with `pairs` set to null, mapped here to the bundled empty
+    // assets/NO_FILE placeholder so IADHORE always gets a 4th path element.
+    ch_treegrafter_pairs = ch_ref_genelists
+        .join(TREEGRAFTER_SYNTENY_PAIRS.out.pairs, remainder: true)
+        .map { meta, genelists, pairs -> [meta, pairs ?: file("${projectDir}/assets/NO_FILE")] }
+
+    // Join reference genelists with their blast table and treegrafter pairs
+    // (all keyed by ref_meta)
+    ch_ref_iadhore = ch_ref_genelists
         .join(DIAMOND_BLASTP.out.blast)
-    // shape: [ ref_meta, genelists_dir, blast_table ]
+        .join(ch_treegrafter_pairs)
+    // shape: [ ref_meta, genelists_dir, blast_table, treegrafter_pairs ]
 
     // Broadcast single query genelists against every reference
     IADHORE(

@@ -271,6 +271,11 @@
             "default": true,
             "description": "Run foldseek structural comparison between the query and each reference species. Standalone diagnostic output, not fed into consensus voting."
         },
+        "synteny_treegrafter_pairs": {
+            "type": "boolean",
+            "default": false,
+            "description": "Pre-seed i-ADHoRe's gene-pairs table with TreeGrafter+PANTHER12 orthology calls, additive to (never replacing) the DIAMOND blast-derived pairs. Recovers synteny anchors for divergent-but-phylogenetically-confirmed orthologs DIAMOND alone scores too low to include. No effect unless run_synteny is also true."
+        },
         "fold_method": {
             "type": "string",
             "default": "prostt5",
