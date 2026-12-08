@@ -21,7 +21,7 @@ process POST_PROC {
     output:
     tuple val(meta), path ("*ortho_f_std.tsv"), emit: ortho_f
     tuple val(meta), path ("*ortho_l_std.tsv"), emit: ortho_l
-    path ("*eggnog_std.tsv"),  emit: eggnog
+    tuple val(meta), path ("*eggnog_std.tsv"), emit: eggnog
     path ("*tree_std.tsv"),    emit: tree
 
     script:

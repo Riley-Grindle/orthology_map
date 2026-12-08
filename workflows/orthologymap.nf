@@ -56,6 +56,7 @@ include { FOLDSEEK_DOWNLOAD_PROSTT5 } from "../modules/local/foldseek_download_p
 include { FOLDSEEK_CREATEDB as FOLDSEEK_CREATEDB_QUERY } from "../modules/local/foldseek_createdb.nf"
 include { FOLDSEEK_CREATEDB as FOLDSEEK_CREATEDB_REF   } from "../modules/local/foldseek_createdb.nf"
 include { FOLDSEEK_SEARCH } from "../modules/local/foldseek_search.nf"
+include { CACHE_REFERENCE } from "../modules/local/cache_reference.nf"
 
 include { TRANSDECODER } from "../subworkflows/local/transdecoder.nf"
 include { TRANSDECODER as REF_TRANSDECODER } from "../subworkflows/local/transdecoder.nf"
@@ -96,7 +97,21 @@ workflow ORTHOLOGYMAP {
                         .map { [[id: params.project_id], it] }
     ch_input     = ch_input_gtf.join(ch_input_fa)
 
-    GUNZIP_REF( ch_refs )
+    // Reference-species cache: REF_TRANSDECODER's output (peptide fasta +
+    // gtf) is expensive -- its HMMER_HMMSCAN Pfam domain scan alone measured
+    // ~16 CPU-hours for a single mouse-sized reference -- and is entirely
+    // query-independent, so once built for a given reference it's reused by
+    // every future run against that reference regardless of query species or
+    // project (params.reference_cache_dir unset reproduces the old
+    // always-recompute behavior exactly, since the predicate below is then
+    // always false). Branch here, before GUNZIP_REF even pulls the genome
+    // fasta from S3, so a cache hit skips that too.
+    ch_refs_branched = ch_refs.branch { meta, gtf, fasta ->
+        cached:     params.reference_cache_dir && file("${params.reference_cache_dir}/${meta.id}/transdecoder/.complete").exists()
+        not_cached: true
+    }
+
+    GUNZIP_REF( ch_refs_branched.not_cached )
     GUNZIP_IN( ch_input )
 
 
@@ -134,12 +149,40 @@ workflow ORTHOLOGYMAP {
         params.project_id
     )
 
+    // Persist freshly-computed references into the cache for future runs.
+    // No-op (ext.when-gated) when params.reference_cache_dir is unset.
+    CACHE_REFERENCE(
+        REF_TRANSDECODER.out.peptide_fasta,
+        params.reference_cache_dir
+    )
+
+    // References that were already cached never touched GUNZIP_REF/GFFREAD/
+    // REF_TRANSDECODER above -- reconstruct the same [meta, pep, gtf] shape
+    // directly from the cache directory so every downstream consumer sees
+    // one unified channel with all configured references present, freshly
+    // computed or not.
+    ch_ref_cached_pep_gtf = ch_refs_branched.cached.map { meta, gtf, fasta ->
+        def cache_dir = file("${params.reference_cache_dir}/${meta.id}/transdecoder")
+        [ meta, file("${cache_dir}/${meta.id}.final.transdecoder.pep.fasta"), file("${cache_dir}/${meta.id}.gtf") ]
+    }
+    // Checkpointed once here (same collect(flat:false).flatMap{it} pattern,
+    // and same reasoning, as ch_query_pep/ch_ref_pep below): this channel
+    // now has several independent downstream consumers (PRE_PROC twice,
+    // GTF_TO_GENELISTS_REF, ch_ref_pep below, and DIAMOND inside the
+    // `if (params.diamond_custom)` block right below) -- a queue channel
+    // sourced straight from a process output (or a mix of two), read by a
+    // second consumer inside a separate top-level `if` block, is exactly
+    // the pattern that deadlocked under -resume elsewhere in this
+    // workflow.
+    ch_ref_peptide_fasta = REF_TRANSDECODER.out.peptide_fasta.mix(ch_ref_cached_pep_gtf)
+        .collect(flat: false).flatMap { it }
+
     ch_formatted_refs = Channel.empty()
 
 
     PRE_PROC(
-        REF_TRANSDECODER.out.peptide_fasta.map { [it[0], it[1]] },
-        REF_TRANSDECODER.out.peptide_fasta.map { [it[0], it[2]] }
+        ch_ref_peptide_fasta.map { [it[0], it[1]] },
+        ch_ref_peptide_fasta.map { [it[0], it[2]] }
     )
 
 
@@ -158,17 +201,34 @@ workflow ORTHOLOGYMAP {
     ch_diamond = Channel.empty()
     if (params.diamond_custom){
         DIAMOND(
-            REF_TRANSDECODER.out.peptide_fasta.map { [it[0], it[1]] }
+            ch_ref_peptide_fasta.map { [it[0], it[1]] }
         )
         ch_diamond = DIAMOND.out.egg
     }
 
-    ch_egg       = EGGNOGMAPPER(
-                        PREP_INPUT.out.egg.first(),
-                        params.project_id,
-                        ch_diamond.ifEmpty([])
-                    )
+    // With params.diamond_custom, DIAMOND above runs once per configured
+    // reference, so EGGNOGMAPPER below also runs once per reference (each
+    // against that reference's own db) -- fixing a real bug where a single
+    // global EGGNOGMAPPER call non-deterministically grabbed whichever
+    // reference's db happened to arrive first on the channel when N>1
+    // references were configured, silently comparing the query against the
+    // wrong reference for every other one. Without it, EGGNOGMAPPER runs
+    // once globally against its own bundled cross-species db (not tied to
+    // any one reference), so the placeholder meta below is discarded and
+    // that single result is broadcast identically to every reference
+    // instead -- same behavior as before this change, just reshaped so
+    // STAGE_OUTS/POST_PROC/CONSENSUS_VOTE can treat every reference the
+    // same way regardless of mode.
+    EGGNOGMAPPER(
+        PREP_INPUT.out.egg.first(),
+        params.project_id,
+        ch_diamond.ifEmpty([[id: params.project_id], []])
+    )
     ch_versions = ch_versions.mix(EGGNOGMAPPER.out.versions)
+
+    ch_egg = params.diamond_custom
+        ? EGGNOGMAPPER.out.egg
+        : ch_refs.map { meta, gtf, fasta -> meta }.combine(EGGNOGMAPPER.out.egg.map { meta, file -> file })
 
 
     ch_tree      = TREEGRAFTER(
@@ -217,7 +277,7 @@ workflow ORTHOLOGYMAP {
     // tuple into bare elements before flatMap re-splits one level --
     // flat:false keeps each tuple intact so flatMap re-emits it whole.)
     ch_query_pep = TRANSDECODER.out.peptide_fasta.map { meta, pep, gtf -> [ meta, pep ] }.collect(flat: false).flatMap { it }
-    ch_ref_pep   = REF_TRANSDECODER.out.peptide_fasta.map { meta, pep, gtf -> [ meta, pep ] }.collect(flat: false).flatMap { it }
+    ch_ref_pep   = ch_ref_peptide_fasta.map { meta, pep, gtf -> [ meta, pep ] }.collect(flat: false).flatMap { it }
 
     // -------------------------------------------------------------------------
     // SYNTENY (i-ADHoRe) — runs once per reference species; feeds into
@@ -234,7 +294,7 @@ workflow ORTHOLOGYMAP {
         TRANSDECODER.out.peptide_fasta.map { meta, pep, gtf -> [ meta, gtf ] }
     )
     GTF_TO_GENELISTS_REF(
-        REF_TRANSDECODER.out.peptide_fasta.map { meta, pep, gtf -> [ meta, gtf ] }
+        ch_ref_peptide_fasta.map { meta, pep, gtf -> [ meta, gtf ] }
     )
 
     // GTF_TO_GENELISTS_REF.out.genelists gets two independent consumers below
@@ -374,7 +434,7 @@ workflow ORTHOLOGYMAP {
     ch_out_dir   = STAGE_OUTS(
                         ch_ortho_f.ortho_f,
                         ch_ortho_l.loger,
-                        ch_egg.egg.first(),
+                        ch_egg,
                         COLLECT_CHUNKS.out.first()
                     )
 
@@ -394,7 +454,7 @@ workflow ORTHOLOGYMAP {
     CONSENSUS_VOTE(
         POST_PROC.out.ortho_l,
         POST_PROC.out.ortho_f,
-        POST_PROC.out.eggnog.first(),
+        POST_PROC.out.eggnog,
         POST_PROC.out.tree.first(),
         ch_synteny,
         ch_fasta.first().map { it[1] }

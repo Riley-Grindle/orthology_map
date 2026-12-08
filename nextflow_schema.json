@@ -22,6 +22,10 @@
                     "pattern": "^\\S+\\.csv$",
                     "schema": "assets/schema_input.json"
                 },
+                "reference_cache_dir": {
+                    "type": "string",
+                    "description": "Persistent (S3/JuiceFS) directory caching per-reference-species precomputed artifacts (currently REF_TRANSDECODER's peptide fasta + gtf, keyed by taxa_id), reused across runs regardless of query species. If unset, every reference is rebuilt from scratch every run (the pre-existing behavior)."
+                },
                 "project_id": {
                     "type": "string",
                     "description": "name of project (include reference version if applicable)"

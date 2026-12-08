@@ -9,7 +9,7 @@ workflow CONSENSUS_VOTE {
     take:
     ch_ortho_l     // channel: [meta, file]  — Orthologer  (1v1, per reference)
     ch_ortho_f     // channel: [meta, file]  — OrthoFinder (1v1)
-    ch_eggnog      // value:   file          — EggNOG-mapper (1vM)
+    ch_eggnog      // channel: [meta, file]  — EggNOG-mapper (1v1, per reference)
     ch_tree        // value:   file          — TreeGrafter (1vM)
     ch_synteny     // channel: [meta, file]  — MCScan synteny (1v1, per reference; empty if run_synteny=false)
     ch_query_seqs  // value:   path          — query protein FASTA (from TransDecoder)
@@ -38,10 +38,19 @@ workflow CONSENSUS_VOTE {
     ch_1v1_tools.mix(ch_synteny_comb)
         .set { ch_1v1_tools }
 
+    // EggNOG-mapper is 1v1 per reference with params.diamond_custom (each
+    // reference gets its own custom diamond db); without it, it's one
+    // global comparison against eggnog-mapper's own bundled cross-species
+    // db, broadcast identically to every reference upstream in
+    // orthologymap.nf so it still arrives here in this same [meta, file]
+    // shape either way.
+    ch_eggnog.map   { meta, file -> [ meta + [ tool: "eggnog"   ], file ] }
+        .set { ch_eggnog_comb }
+    ch_1v1_tools.mix(ch_eggnog_comb)
+        .set { ch_1v1_tools }
+
     // --- 1vM evidence sources ---
 
-    ch_1vm_tools.mix( ch_eggnog.map { file -> [ [ tool: "eggnog" ], file ] } )
-        .set { ch_1vm_tools }
     ch_1vm_tools.mix( ch_tree.map   { file -> [ [ tool: "tree"   ], file ] } )
         .set { ch_1vm_tools }
 

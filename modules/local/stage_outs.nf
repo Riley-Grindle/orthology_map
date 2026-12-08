@@ -10,7 +10,7 @@ process STAGE_OUTS {
     input:
     tuple val(meta), path (ortho_f)
     tuple val(meta), path (ortho_l)
-    path egg 
+    tuple val(meta), path (egg)
     path tree
 
     output:

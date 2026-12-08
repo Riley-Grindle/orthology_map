@@ -2,7 +2,7 @@
 
 
 process EGGNOGMAPPER {
-    tag "Eggnogging $project_id using: $fasta"
+    tag "${ref_meta.id}"
     label "process_high"
 
     conda "conda-forge::python=3.9.5"
@@ -13,20 +13,25 @@ process EGGNOGMAPPER {
     input:
     path fasta
     val project_id
-    path dmnd
+    tuple val(ref_meta), path(dmnd)
 
     output:
-    path ("*.emapper.seed_orthologs"), emit: egg
+    tuple val(ref_meta), path ("*.emapper.seed_orthologs"), emit: egg
     path ("versions.yml")            , emit: versions
 
     script:
     def args = task.ext.args  ?: ''
+    // Per-reference output prefix -- with params.diamond_custom this runs
+    // once per configured reference (DIAMOND built each one its own db), so
+    // a shared prefix across invocations would collide on publish exactly
+    // like the ORTHOFINDER/IADHORE bug fixed alongside this.
+    def out_prefix = "${project_id}.${ref_meta.id}"
     if (dmnd instanceof java.util.ArrayList){
         """
         emapper.py \\
             -i $fasta/ \\
             -m diamond \\
-            -o $project_id \\
+            -o $out_prefix \\
             --itype proteins \\
             --cpu \$(nproc) \\
             ${args}
@@ -46,7 +51,7 @@ process EGGNOGMAPPER {
         emapper.py \\
             -i $fasta/ \\
             -m diamond \\
-            -o $project_id \\
+            -o $out_prefix \\
             --itype proteins \\
             --cpu \$(nproc) \\
             --dmnd_db $dmnd \\

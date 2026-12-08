@@ -2,7 +2,7 @@
 
 
 process DIAMOND {
-    tag "Making Diamond db using: $fasta"
+    tag "${meta.id}"
     label "process_high"
 
     conda "conda-forge::python=3.9.5"
@@ -24,7 +24,7 @@ process DIAMOND {
 
 
     output:
-    path ("*.dmnd"), emit: egg
+    tuple val(meta), path ("*.dmnd"), emit: egg
     //path ("versions.yml")            , emit: versions
 
     script:
