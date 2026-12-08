@@ -153,7 +153,11 @@ workflow ORTHOLOGYMAP {
     )
 
     ch_query_cached_pep_gtf = ch_input_branched.cached.map { meta, gtf, fasta ->
-        def cache_dir = file("${params.reference_cache_dir}/${params.query_taxa_id}/transdecoder")
+        // cache_dir stays a plain String here, not file(...) -- interpolating
+        // an S3 Path object's toString() back into a new string drops the
+        // 's3://' scheme entirely (confirmed: produced a bare '/bucket/...'
+        // path that then failed with "No such file or directory").
+        def cache_dir = "${params.reference_cache_dir}/${params.query_taxa_id}/transdecoder"
         [ meta, file("${cache_dir}/${params.query_taxa_id}.final.transdecoder.pep.fasta"), file("${cache_dir}/${params.query_taxa_id}.gtf") ]
     }
     // Same multi-consumer checkpoint reasoning as ch_ref_peptide_fasta above.
@@ -185,7 +189,9 @@ workflow ORTHOLOGYMAP {
     // one unified channel with all configured references present, freshly
     // computed or not.
     ch_ref_cached_pep_gtf = ch_refs_branched.cached.map { meta, gtf, fasta ->
-        def cache_dir = file("${params.reference_cache_dir}/${meta.id}/transdecoder")
+        // cache_dir stays a plain String here, not file(...) -- see the
+        // identical note on ch_query_cached_pep_gtf below for why.
+        def cache_dir = "${params.reference_cache_dir}/${meta.id}/transdecoder"
         [ meta, file("${cache_dir}/${meta.id}.final.transdecoder.pep.fasta"), file("${cache_dir}/${meta.id}.gtf") ]
     }
     // Checkpointed once here (same collect(flat:false).flatMap{it} pattern,
