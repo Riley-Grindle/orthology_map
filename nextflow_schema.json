@@ -24,7 +24,11 @@
                 },
                 "reference_cache_dir": {
                     "type": "string",
-                    "description": "Persistent (S3/JuiceFS) directory caching per-reference-species precomputed artifacts (currently REF_TRANSDECODER's peptide fasta + gtf, keyed by taxa_id), reused across runs regardless of query species. If unset, every reference is rebuilt from scratch every run (the pre-existing behavior)."
+                    "description": "Persistent (S3/JuiceFS) directory caching per-species precomputed TRANSDECODER artifacts (peptide fasta + gtf, keyed by taxa_id), reused across runs regardless of which role (query or reference) a species plays. If unset, every species is rebuilt from scratch every run (the pre-existing behavior)."
+                },
+                "query_taxa_id": {
+                    "type": "string",
+                    "description": "Stable species identifier (e.g. NCBI taxon id) for the query, used only to key its entry in reference_cache_dir -- the query's own meta.id is project_id, which isn't stable across runs. Leave unset to never cache/reuse the query's TRANSDECODER output."
                 },
                 "project_id": {
                     "type": "string",

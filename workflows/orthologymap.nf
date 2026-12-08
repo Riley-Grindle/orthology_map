@@ -57,6 +57,7 @@ include { FOLDSEEK_CREATEDB as FOLDSEEK_CREATEDB_QUERY } from "../modules/local/
 include { FOLDSEEK_CREATEDB as FOLDSEEK_CREATEDB_REF   } from "../modules/local/foldseek_createdb.nf"
 include { FOLDSEEK_SEARCH } from "../modules/local/foldseek_search.nf"
 include { CACHE_REFERENCE } from "../modules/local/cache_reference.nf"
+include { CACHE_REFERENCE as CACHE_QUERY_REFERENCE } from "../modules/local/cache_reference.nf"
 
 include { TRANSDECODER } from "../subworkflows/local/transdecoder.nf"
 include { TRANSDECODER as REF_TRANSDECODER } from "../subworkflows/local/transdecoder.nf"
@@ -111,15 +112,24 @@ workflow ORTHOLOGYMAP {
         not_cached: true
     }
 
+    // Same cache, same reasoning, for the query -- its own meta.id is
+    // project_id (not stable across runs), so this only activates when
+    // query_taxa_id gives it a real, reusable species key. A species
+    // cached here from a previous run where it was the QUERY is just as
+    // usable if it later shows up as a REFERENCE (same cache dir, same
+    // taxa_id key, same files), and vice versa.
+    ch_input_branched = ch_input.branch { meta, gtf, fasta ->
+        cached:     params.reference_cache_dir && params.query_taxa_id && file("${params.reference_cache_dir}/${params.query_taxa_id}/transdecoder/.complete").exists()
+        not_cached: true
+    }
+
     GUNZIP_REF( ch_refs_branched.not_cached )
-    GUNZIP_IN( ch_input )
+    GUNZIP_IN( ch_input_branched.not_cached )
 
 
     GFFREAD(
         GUNZIP_REF.out.gtf.map { it[1] },
         GUNZIP_REF.out.fasta)
-
-    ch_fasta = Channel.empty()
 
     GFFREAD_1(
         GUNZIP_IN.out.gtf.map { it[1] },
@@ -128,14 +138,27 @@ workflow ORTHOLOGYMAP {
     GFFREAD_1.out.transcripts.join(GUNZIP_IN.out.gtf)
         .set { ch_query_tx_gtf }
 
-    ch_query_tx_gtf.view()
-
     TRANSDECODER(
         ch_query_tx_gtf,
         params.pfam,
         params.project_id
     )
-    .peptide_fasta.set { ch_fasta }
+
+    // Persist into the cache under query_taxa_id (not project_id -- see
+    // param doc). No-op (ext.when-gated) unless both reference_cache_dir
+    // and query_taxa_id are set.
+    CACHE_QUERY_REFERENCE(
+        TRANSDECODER.out.peptide_fasta.map { meta, pep, gtf -> [ [ id: params.query_taxa_id ?: meta.id ], pep, gtf ] },
+        params.reference_cache_dir
+    )
+
+    ch_query_cached_pep_gtf = ch_input_branched.cached.map { meta, gtf, fasta ->
+        def cache_dir = file("${params.reference_cache_dir}/${params.query_taxa_id}/transdecoder")
+        [ meta, file("${cache_dir}/${params.query_taxa_id}.final.transdecoder.pep.fasta"), file("${cache_dir}/${params.query_taxa_id}.gtf") ]
+    }
+    // Same multi-consumer checkpoint reasoning as ch_ref_peptide_fasta above.
+    ch_query_peptide_fasta = TRANSDECODER.out.peptide_fasta.mix(ch_query_cached_pep_gtf)
+        .collect(flat: false).flatMap { it }
 
 
     ch_ref_tx  = GFFREAD.out.transcripts
@@ -188,7 +211,7 @@ workflow ORTHOLOGYMAP {
 
     PREP_INPUT(
         PRE_PROC.out,
-        ch_fasta.first().map { [it[0], it[1]] },
+        ch_query_peptide_fasta.first().map { [it[0], it[1]] },
         params.project_id
     )
 
@@ -276,7 +299,7 @@ workflow ORTHOLOGYMAP {
     // (collect() defaults to flat:true, which would flatten each [meta,pep]
     // tuple into bare elements before flatMap re-splits one level --
     // flat:false keeps each tuple intact so flatMap re-emits it whole.)
-    ch_query_pep = TRANSDECODER.out.peptide_fasta.map { meta, pep, gtf -> [ meta, pep ] }.collect(flat: false).flatMap { it }
+    ch_query_pep = ch_query_peptide_fasta.map { meta, pep, gtf -> [ meta, pep ] }.collect(flat: false).flatMap { it }
     ch_ref_pep   = ch_ref_peptide_fasta.map { meta, pep, gtf -> [ meta, pep ] }.collect(flat: false).flatMap { it }
 
     // -------------------------------------------------------------------------
@@ -291,7 +314,7 @@ workflow ORTHOLOGYMAP {
 
     // Build per-scaffold gene-order list files for query and each reference
     GTF_TO_GENELISTS_QUERY(
-        TRANSDECODER.out.peptide_fasta.map { meta, pep, gtf -> [ meta, gtf ] }
+        ch_query_peptide_fasta.map { meta, pep, gtf -> [ meta, gtf ] }
     )
     GTF_TO_GENELISTS_REF(
         ch_ref_peptide_fasta.map { meta, pep, gtf -> [ meta, gtf ] }
@@ -457,7 +480,7 @@ workflow ORTHOLOGYMAP {
         POST_PROC.out.eggnog,
         POST_PROC.out.tree.first(),
         ch_synteny,
-        ch_fasta.first().map { it[1] }
+        ch_query_peptide_fasta.first().map { it[1] }
     )
 
 
